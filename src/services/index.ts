@@ -14,3 +14,4 @@ export { ProgramService } from './ProgramService';
 export { VotingService } from './VotingService';
 export { RankingService } from './RankingService';
 export { SocketService } from './SocketService';
+export { QRCodeService } from './QRCodeService';

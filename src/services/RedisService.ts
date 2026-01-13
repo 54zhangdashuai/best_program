@@ -1,12 +1,16 @@
-import { RedisClientType } from 'redis';
-import { ProgramRanking, SessionStats } from '../types';
+import { SessionStats } from '../types';
 
 export class RedisService {
-  private client: any; // 使用any来避免复杂的Redis类型问题
+  private _client: any; // 使用any来避免复杂的Redis类型问题
   private isConnected: boolean = false;
 
   constructor(client: any) {
-    this.client = client;
+    this._client = client;
+  }
+
+  // 公共访问器
+  get client() {
+    return this._client;
   }
 
   // 连接状态检查

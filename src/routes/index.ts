@@ -1,6 +1,10 @@
 import { Router } from 'express';
+import qrcodeRoutes from './qrcode';
 
 const router = Router();
+
+// API版本前缀
+router.use('/api/v1/qrcode', qrcodeRoutes);
 
 // 基础健康检查路由
 router.get('/health', (req, res) => {
