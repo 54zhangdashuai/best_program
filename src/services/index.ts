@@ -12,3 +12,5 @@ export { RedisService } from './RedisService';
 export { SessionService } from './SessionService';
 export { ProgramService } from './ProgramService';
 export { VotingService } from './VotingService';
+export { RankingService } from './RankingService';
+export { SocketService } from './SocketService';

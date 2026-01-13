@@ -9,6 +9,14 @@ import mongoose from 'mongoose';
 
 import { connectMongoDB, createRedisClient, checkDatabaseHealth } from './config/database';
 import { ClientToServerEvents, ServerToClientEvents } from './types';
+import { 
+  createRedisService, 
+  SessionService, 
+  ProgramService, 
+  VotingService, 
+  RankingService, 
+  SocketService 
+} from './services';
 
 // 加载环境变量
 dotenv.config();
@@ -37,8 +45,14 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
-// 创建Redis客户端（但不立即连接）
+// 创建服务实例
 let redisClient: any = null;
+let redisService: any = null;
+let sessionService: SessionService | null = null;
+let programService: ProgramService | null = null;
+let votingService: VotingService | null = null;
+let rankingService: RankingService | null = null;
+let socketService: SocketService | null = null;
 
 // 基础路由
 app.get('/', (req, res) => {
@@ -57,34 +71,25 @@ app.get('/health', async (req, res) => {
       timestamp: new Date().toISOString(),
       services: {
         mongodb: false,
-        redis: false
+        redis: false,
+        websocket: false
       }
     });
     return;
   }
 
   const isHealthy = await checkDatabaseHealth(redisClient);
+  const connectionStats = socketService?.getConnectionStats() || { totalConnections: 0, sessionConnections: [] };
+  
   res.status(isHealthy ? 200 : 503).json({
     status: isHealthy ? 'healthy' : 'unhealthy',
     timestamp: new Date().toISOString(),
     services: {
       mongodb: isHealthy,
-      redis: isHealthy
-    }
-  });
-});
-
-// Socket.IO连接处理
-io.on('connection', (socket) => {
-  console.log('用户连接:', socket.id);
-
-  socket.on('joinSession', (sessionId: string) => {
-    socket.join(sessionId);
-    console.log(`用户 ${socket.id} 加入会话 ${sessionId}`);
-  });
-
-  socket.on('disconnect', () => {
-    console.log('用户断开连接:', socket.id);
+      redis: isHealthy,
+      websocket: true
+    },
+    connections: connectionStats
   });
 });
 
@@ -96,10 +101,21 @@ const startServer = async () => {
     redisClient = createRedisClient();
     await redisClient.connect();
 
+    // 创建服务实例
+    redisService = createRedisService();
+    sessionService = new SessionService(redisService);
+    programService = new ProgramService(redisService);
+    votingService = new VotingService(redisService);
+    rankingService = new RankingService(redisService, programService);
+    socketService = new SocketService(io, redisService, rankingService, sessionService);
+
+    console.log('所有服务已初始化');
+
     const PORT = process.env.PORT || 3000;
     server.listen(PORT, () => {
       console.log(`服务器运行在端口 ${PORT}`);
       console.log(`环境: ${process.env.NODE_ENV || 'development'}`);
+      console.log('WebSocket服务已启动');
     });
   } catch (error) {
     console.error('服务器启动失败:', error);
@@ -110,6 +126,13 @@ const startServer = async () => {
 // 优雅关闭
 process.on('SIGTERM', async () => {
   console.log('收到SIGTERM信号，正在关闭服务器...');
+  
+  // 断开所有WebSocket连接
+  if (socketService) {
+    console.log('正在断开WebSocket连接...');
+    // 这里可以添加更优雅的断开逻辑
+  }
+  
   if (redisClient) {
     await redisClient.quit();
   }
@@ -125,4 +148,14 @@ if (require.main === module) {
   startServer();
 }
 
-export { app, io, redisClient, startServer };
+export { 
+  app, 
+  io, 
+  redisClient, 
+  startServer,
+  sessionService,
+  programService,
+  votingService,
+  rankingService,
+  socketService
+};

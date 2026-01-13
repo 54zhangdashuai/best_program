@@ -47,6 +47,7 @@ export interface ProgramRanking {
   voteCount: number;
   rank: number;
   performer?: string;
+  firstVoteTime?: Date;
 }
 
 // 投票提交接口
@@ -69,6 +70,7 @@ export interface SessionStats {
   activeUsers: number;
   lastUpdateTime: Date;
   rankings: ProgramRanking[];
+  isActive?: boolean;
 }
 
 // 错误响应接口
