@@ -9,3 +9,6 @@ export const createRedisService = (): RedisService => {
 
 // 导出服务类
 export { RedisService } from './RedisService';
+export { SessionService } from './SessionService';
+export { ProgramService } from './ProgramService';
+export { VotingService } from './VotingService';
