@@ -17,6 +17,7 @@ import {
   RankingService, 
   SocketService 
 } from './services';
+import apiRoutes from './routes';
 
 // 加载环境变量
 dotenv.config();
@@ -45,6 +46,13 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
+// 投票API专用限流（更严格）
+const votingLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000, // 1分钟
+  max: 10, // 每个IP每分钟最多10次投票请求
+  message: '投票请求过于频繁，请稍后再试'
+});
+
 // 创建服务实例
 let redisClient: any = null;
 let redisService: any = null;
@@ -53,6 +61,17 @@ let programService: ProgramService | null = null;
 let votingService: VotingService | null = null;
 let rankingService: RankingService | null = null;
 let socketService: SocketService | null = null;
+
+// 中间件：注入服务实例到请求对象
+const injectServices = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  req.app.set('redisService', redisService);
+  req.app.set('sessionService', sessionService);
+  req.app.set('programService', programService);
+  req.app.set('votingService', votingService);
+  req.app.set('rankingService', rankingService);
+  req.app.set('socketService', socketService);
+  next();
+};
 
 // 基础路由
 app.get('/', (req, res) => {
@@ -92,6 +111,13 @@ app.get('/health', async (req, res) => {
     connections: connectionStats
   });
 });
+
+// 注入服务实例中间件
+app.use(injectServices);
+
+// API路由
+app.use('/api/v1/voting/submit', votingLimiter); // 对投票提交应用更严格的限流
+app.use(apiRoutes);
 
 // 启动服务器函数
 const startServer = async () => {

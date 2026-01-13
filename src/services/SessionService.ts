@@ -110,11 +110,7 @@ export class SessionService {
   /**
    * 删除投票会话
    */
-  async deleteSession(sessionId: string): Promise<boolean> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return false;
-    }
-
+  async deleteSession(sessionId: mongoose.Types.ObjectId): Promise<boolean> {
     const session = await mongoose.startSession();
     
     try {
@@ -129,7 +125,7 @@ export class SessionService {
         await VotingSession.findByIdAndDelete(sessionId);
         
         // 清理Redis中的数据
-        await this.redisService.clearSessionData(sessionId);
+        await this.redisService.clearSessionData(sessionId.toString());
       });
       
       return true;
@@ -151,9 +147,18 @@ export class SessionService {
   }
 
   /**
+   * 获取所有投票会话
+   */
+  async getAllSessions(): Promise<VotingSessionDocument[]> {
+    return await VotingSession.find()
+      .populate('programs')
+      .sort({ createdAt: -1 });
+  }
+
+  /**
    * 获取所有投票会话（分页）
    */
-  async getAllSessions(page: number = 1, limit: number = 10): Promise<{
+  async getAllSessionsPaginated(page: number = 1, limit: number = 10): Promise<{
     sessions: VotingSessionDocument[];
     total: number;
     page: number;

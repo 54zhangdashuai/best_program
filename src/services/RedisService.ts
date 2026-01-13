@@ -251,6 +251,13 @@ export class RedisService {
   }
 
   /**
+   * 清除会话缓存（别名方法，用于API兼容）
+   */
+  async clearSessionCache(sessionId: string): Promise<void> {
+    return this.clearSessionData(sessionId);
+  }
+
+  /**
    * 清除用户投票数据
    */
   async clearUserVoteData(sessionId: string, userId: string): Promise<void> {
@@ -277,5 +284,20 @@ export class RedisService {
   async ping(): Promise<string> {
     await this.ensureConnected();
     return await this.client.ping();
+  }
+
+  /**
+   * 清除节目投票数据
+   */
+  async clearProgramVoteData(sessionId: string, programId: string): Promise<void> {
+    await this.ensureConnected();
+    
+    // 清除投票计数
+    const voteKey = `session:${sessionId}:votes:${programId}`;
+    await this.client.del(voteKey);
+    
+    // 从排名中移除
+    const rankingKey = `session:${sessionId}:rankings`;
+    await this.client.zRem(rankingKey, programId);
   }
 }

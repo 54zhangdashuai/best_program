@@ -100,17 +100,16 @@ export class VotingService {
    * 提交投票
    */
   async submitVote(
-    voteData: VoteSubmission,
-    ipAddress: string,
-    userAgent: string
+    sessionId: mongoose.Types.ObjectId,
+    userId: string,
+    programIds: mongoose.Types.ObjectId[],
+    metadata?: { userAgent?: string; ipAddress?: string }
   ): Promise<VoteResult> {
-    const userId = voteData.userId || this.generateUserId(ipAddress, userAgent);
-    
     try {
       // 验证投票数据
       const validation = await this.validateVoteSubmission(
-        voteData.sessionId,
-        voteData.programIds,
+        sessionId.toString(),
+        programIds.map(id => id.toString()),
         userId
       );
 
@@ -123,7 +122,7 @@ export class VotingService {
 
       // 检查是否是重新投票
       const existingVote = await VoteRecord.findOne({
-        sessionId: voteData.sessionId,
+        sessionId,
         userId
       });
 
@@ -138,20 +137,20 @@ export class VotingService {
             oldProgramIds = existingVote.programIds.map(id => id.toString());
             
             // 更新投票记录
-            existingVote.programIds = voteData.programIds.map(id => new mongoose.Types.ObjectId(id));
+            existingVote.programIds = programIds;
             existingVote.timestamp = new Date();
-            existingVote.userAgent = userAgent;
-            existingVote.ipAddress = ipAddress;
+            if (metadata?.userAgent) existingVote.userAgent = metadata.userAgent;
+            if (metadata?.ipAddress) existingVote.ipAddress = metadata.ipAddress;
             await existingVote.save({ session });
           } else {
             // 新投票：创建投票记录
             const voteRecord = new VoteRecord({
-              sessionId: voteData.sessionId,
+              sessionId,
               userId,
-              programIds: voteData.programIds.map(id => new mongoose.Types.ObjectId(id)),
+              programIds,
               timestamp: new Date(),
-              userAgent,
-              ipAddress
+              userAgent: metadata?.userAgent,
+              ipAddress: metadata?.ipAddress
             });
             await voteRecord.save({ session });
           }
@@ -161,22 +160,22 @@ export class VotingService {
           
           // 如果是重新投票，先减去旧的投票数
           for (const programId of oldProgramIds) {
-            await this.redisService.incrementVoteCount(voteData.sessionId, programId, -1);
+            await this.redisService.incrementVoteCount(sessionId.toString(), programId, -1);
           }
           
           // 增加新的投票数并更新排名
-          for (const programId of voteData.programIds) {
-            const newCount = await this.redisService.incrementVoteCount(voteData.sessionId, programId, 1);
-            await this.redisService.updateRanking(voteData.sessionId, programId, newCount, timestamp);
+          for (const programId of programIds) {
+            const newCount = await this.redisService.incrementVoteCount(sessionId.toString(), programId.toString(), 1);
+            await this.redisService.updateRanking(sessionId.toString(), programId.toString(), newCount, timestamp);
           }
 
           // 更新用户投票状态
-          await this.redisService.setUserVoteStatus(voteData.sessionId, userId, voteData.programIds);
+          await this.redisService.setUserVoteStatus(sessionId.toString(), userId, programIds.map(id => id.toString()));
 
           // 更新会话统计
           if (!existingVote) {
-            const stats = await this.redisService.getSessionStats(voteData.sessionId);
-            await this.redisService.setSessionStats(voteData.sessionId, {
+            const stats = await this.redisService.getSessionStats(sessionId.toString());
+            await this.redisService.setSessionStats(sessionId.toString(), {
               totalVotes: (stats.totalVotes || 0) + 1,
               lastUpdateTime: new Date()
             });
@@ -187,7 +186,7 @@ export class VotingService {
             message: existingVote ? '投票已更新' : '投票提交成功',
             data: {
               userId,
-              programIds: voteData.programIds,
+              programIds: programIds.map(id => id.toString()),
               timestamp: new Date()
             }
           };
@@ -207,183 +206,37 @@ export class VotingService {
   }
 
   /**
-   * 获取用户投票详情
+   * 检查用户是否已投票
    */
-  async getUserVote(sessionId: string, userId: string): Promise<{
-    hasVoted: boolean;
-    voteDetails?: {
-      programIds: string[];
-      timestamp: Date;
-    };
-  }> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return { hasVoted: false };
+  async hasUserVoted(sessionId: mongoose.Types.ObjectId, userId: string): Promise<boolean> {
+    return await this.redisService.hasUserVoted(sessionId.toString(), userId);
+  }
+
+  /**
+   * 获取用户投票记录
+   */
+  async getUserVotes(sessionId: mongoose.Types.ObjectId, userId: string): Promise<string[] | null> {
+    const voteDetails = await this.redisService.getUserVoteDetails(sessionId.toString(), userId);
+    if (voteDetails) {
+      return voteDetails.programIds;
     }
 
-    // 先从Redis检查
-    const redisDetails = await this.redisService.getUserVoteDetails(sessionId, userId);
-    if (redisDetails) {
-      return {
-        hasVoted: true,
-        voteDetails: {
-          programIds: redisDetails.programIds,
-          timestamp: new Date(redisDetails.timestamp)
-        }
-      };
-    }
-
-    // 如果Redis中没有，从数据库查询
+    // 从数据库查询
     const voteRecord = await VoteRecord.findOne({ sessionId, userId });
     if (voteRecord) {
       const programIds = voteRecord.programIds.map(id => id.toString());
-      
       // 同步到Redis
-      await this.redisService.setUserVoteStatus(sessionId, userId, programIds);
-      
-      return {
-        hasVoted: true,
-        voteDetails: {
-          programIds,
-          timestamp: voteRecord.timestamp
-        }
-      };
+      await this.redisService.setUserVoteStatus(sessionId.toString(), userId, programIds);
+      return programIds;
     }
 
-    return { hasVoted: false };
+    return null;
   }
 
   /**
-   * 获取投票结果和排名
+   * 撤销用户投票
    */
-  async getVotingResults(sessionId: string): Promise<ProgramRanking[]> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return [];
-    }
-
-    const programs = await Program.find({ sessionId }).sort({ order: 1 });
-    const programIds = programs.map(p => p._id.toString());
-    
-    // 从Redis获取投票数
-    const voteCounts = await this.redisService.getBatchVoteCounts(sessionId, programIds);
-    
-    // 构建排名数据
-    const rankings: ProgramRanking[] = programs.map(program => ({
-      programId: program._id as any,
-      name: program.name,
-      voteCount: voteCounts[program._id.toString()] || 0,
-      rank: 0,
-      ...(program.performer && { performer: program.performer })
-    }));
-
-    // 按投票数排序
-    rankings.sort((a, b) => {
-      if (b.voteCount !== a.voteCount) {
-        return b.voteCount - a.voteCount; // 按投票数降序
-      }
-      // 如果投票数相同，按节目顺序排序
-      const programA = programs.find(p => p._id.toString() === a.programId.toString());
-      const programB = programs.find(p => p._id.toString() === b.programId.toString());
-      return (programA?.order || 0) - (programB?.order || 0);
-    });
-
-    // 设置排名
-    let currentRank = 1;
-    for (let i = 0; i < rankings.length; i++) {
-      const currentRanking = rankings[i];
-      const previousRanking = rankings[i - 1];
-      
-      if (i > 0 && currentRanking && previousRanking && currentRanking.voteCount < previousRanking.voteCount) {
-        currentRank = i + 1;
-      }
-      if (currentRanking) {
-        currentRanking.rank = currentRank;
-      }
-    }
-
-    return rankings;
-  }
-
-  /**
-   * 获取投票统计信息
-   */
-  async getVotingStatistics(sessionId: string): Promise<{
-    totalVotes: number;
-    totalPrograms: number;
-    averageVotesPerProgram: number;
-    topPrograms: ProgramRanking[];
-    votingTrend?: Array<{ time: string; count: number }>;
-  } | null> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return null;
-    }
-
-    const [totalVotes, totalPrograms, rankings] = await Promise.all([
-      VoteRecord.countDocuments({ sessionId }),
-      Program.countDocuments({ sessionId }),
-      this.getVotingResults(sessionId)
-    ]);
-
-    const averageVotesPerProgram = totalPrograms > 0 ? totalVotes / totalPrograms : 0;
-    const topPrograms = rankings.slice(0, 5); // 前5名
-
-    return {
-      totalVotes,
-      totalPrograms,
-      averageVotesPerProgram: Math.round(averageVotesPerProgram * 100) / 100,
-      topPrograms
-    };
-  }
-
-  /**
-   * 获取投票趋势数据
-   */
-  async getVotingTrend(
-    sessionId: string,
-    startTime: Date,
-    endTime: Date
-  ): Promise<Array<{ time: string; count: number }>> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return [];
-    }
-
-    const trendData = await VoteRecord.aggregate([
-      {
-        $match: {
-          sessionId: new mongoose.Types.ObjectId(sessionId),
-          timestamp: { $gte: startTime, $lte: endTime }
-        }
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: '%Y-%m-%d %H:%M',
-              date: '$timestamp'
-            }
-          },
-          count: { $sum: 1 }
-        }
-      },
-      { $sort: { '_id': 1 } }
-    ]);
-
-    return trendData.map(item => ({
-      time: item._id,
-      count: item.count
-    }));
-  }
-
-  /**
-   * 撤销投票（如果允许）
-   */
-  async revokeVote(sessionId: string, userId: string): Promise<VoteResult> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return {
-        success: false,
-        message: '无效的会话ID'
-      };
-    }
-
+  async revokeVote(sessionId: mongoose.Types.ObjectId, userId: string): Promise<VoteResult> {
     try {
       const session = await VotingSession.findById(sessionId);
       if (!session) {
@@ -418,19 +271,19 @@ export class VotingService {
           // 减少Redis中的投票计数
           for (const programId of voteRecord.programIds) {
             const newCount = await this.redisService.incrementVoteCount(
-              sessionId, 
+              sessionId.toString(), 
               programId.toString(), 
               -1
             );
-            await this.redisService.updateRanking(sessionId, programId.toString(), newCount);
+            await this.redisService.updateRanking(sessionId.toString(), programId.toString(), newCount);
           }
 
           // 清除用户投票状态
-          await this.redisService.clearUserVoteData(sessionId, userId);
+          await this.redisService.clearUserVoteData(sessionId.toString(), userId);
 
           // 更新会话统计
-          const stats = await this.redisService.getSessionStats(sessionId);
-          await this.redisService.setSessionStats(sessionId, {
+          const stats = await this.redisService.getSessionStats(sessionId.toString());
+          await this.redisService.setSessionStats(sessionId.toString(), {
             totalVotes: Math.max((stats.totalVotes || 1) - 1, 0),
             lastUpdateTime: new Date()
           });
@@ -449,6 +302,48 @@ export class VotingService {
         success: false,
         message: '撤销投票失败，请稍后重试'
       };
+    }
+  }
+
+  /**
+   * 获取投票历史记录
+   */
+  async getVoteHistory(sessionId: mongoose.Types.ObjectId, limit: number = 100): Promise<Array<{
+    userId: string;
+    programIds: string[];
+    timestamp: Date;
+    userAgent?: string;
+    ipAddress?: string;
+  }>> {
+    const records = await VoteRecord.find({ sessionId })
+      .sort({ timestamp: -1 })
+      .limit(limit)
+      .lean();
+
+    return records.map(record => ({
+      userId: record.userId,
+      programIds: record.programIds.map(id => id.toString()),
+      timestamp: record.timestamp,
+      ...(record.userAgent && { userAgent: record.userAgent }),
+      ...(record.ipAddress && { ipAddress: record.ipAddress })
+    }));
+  }
+
+  /**
+   * 重置会话投票数据
+   */
+  async resetSessionVotes(sessionId: mongoose.Types.ObjectId): Promise<void> {
+    const mongoSession = await mongoose.startSession();
+    
+    try {
+      await mongoSession.withTransaction(async () => {
+        // 删除所有投票记录
+        await VoteRecord.deleteMany({ sessionId }, { session: mongoSession });
+        
+        // 清除Redis缓存将在RedisService中处理
+      });
+    } finally {
+      await mongoSession.endSession();
     }
   }
 }

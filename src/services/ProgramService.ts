@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Program, ProgramDocument } from '../models/Program';
 import { VotingSession } from '../models/VotingSession';
+import { VoteRecord } from '../models/VoteRecord';
 import { RedisService } from './RedisService';
 import { ProgramRanking } from '../types';
 
@@ -15,17 +16,13 @@ export class ProgramService {
    * 创建新节目
    */
   async createProgram(programData: {
-    sessionId: string;
+    sessionId: mongoose.Types.ObjectId;
     name: string;
     description?: string;
     performer?: string;
     imageUrl?: string;
     order?: number;
-  }): Promise<ProgramDocument | null> {
-    if (!mongoose.Types.ObjectId.isValid(programData.sessionId)) {
-      return null;
-    }
-
+  }): Promise<ProgramDocument> {
     // 检查会话是否存在
     const session = await VotingSession.findById(programData.sessionId);
     if (!session) {
@@ -50,48 +47,44 @@ export class ProgramService {
       order
     });
 
-    const savedProgram = await program.save();
+    const mongoSession = await mongoose.startSession();
+    
+    try {
+      const savedProgram = await mongoSession.withTransaction(async () => {
+        const saved = await program.save({ session: mongoSession });
+        
+        // 更新会话的programs数组
+        await VotingSession.findByIdAndUpdate(
+          programData.sessionId,
+          { $push: { programs: saved._id } },
+          { session: mongoSession }
+        );
 
-    // 更新会话的programs数组
-    await VotingSession.findByIdAndUpdate(
-      programData.sessionId,
-      { $push: { programs: savedProgram._id } }
-    );
+        // 在Redis中初始化投票计数
+        await this.redisService.setVoteCount(programData.sessionId.toString(), saved._id.toString(), 0);
 
-    // 在Redis中初始化投票计数
-    await this.redisService.setVoteCount(programData.sessionId, savedProgram._id.toString(), 0);
+        return saved;
+      });
 
-    return savedProgram;
-  }
-
-  /**
-   * 获取节目详情
-   */
-  async getProgram(programId: string): Promise<ProgramDocument | null> {
-    if (!mongoose.Types.ObjectId.isValid(programId)) {
-      return null;
+      return savedProgram;
+    } finally {
+      await mongoSession.endSession();
     }
-
-    return await Program.findById(programId);
   }
 
   /**
    * 更新节目信息
    */
   async updateProgram(
-    programId: string,
-    updateData: Partial<{
-      name: string;
-      description: string;
-      performer: string;
-      imageUrl: string;
-      order: number;
-    }>
-  ): Promise<ProgramDocument | null> {
-    if (!mongoose.Types.ObjectId.isValid(programId)) {
-      return null;
+    programId: mongoose.Types.ObjectId,
+    updateData: {
+      name?: string;
+      description?: string;
+      performer?: string;
+      imageUrl?: string;
+      order?: number;
     }
-
+  ): Promise<ProgramDocument | null> {
     return await Program.findByIdAndUpdate(
       programId,
       { $set: updateData },
@@ -100,54 +93,9 @@ export class ProgramService {
   }
 
   /**
-   * 删除节目
+   * 获取会话的所有节目
    */
-  async deleteProgram(programId: string): Promise<boolean> {
-    if (!mongoose.Types.ObjectId.isValid(programId)) {
-      return false;
-    }
-
-    const program = await Program.findById(programId);
-    if (!program) return false;
-
-    const session = await mongoose.startSession();
-    
-    try {
-      await session.withTransaction(async () => {
-        // 从会话的programs数组中移除
-        await VotingSession.findByIdAndUpdate(
-          program.sessionId,
-          { $pull: { programs: programId } }
-        );
-
-        // 删除节目
-        await Program.findByIdAndDelete(programId);
-
-        // 清理Redis中的投票数据
-        await this.redisService.setVoteCount(
-          program.sessionId.toString(), 
-          programId, 
-          0
-        );
-      });
-      
-      return true;
-    } catch (error) {
-      console.error('删除节目失败:', error);
-      return false;
-    } finally {
-      await session.endSession();
-    }
-  }
-
-  /**
-   * 获取会话中的所有节目
-   */
-  async getProgramsBySession(sessionId: string): Promise<ProgramDocument[]> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return [];
-    }
-
+  async getSessionPrograms(sessionId: mongoose.Types.ObjectId): Promise<ProgramDocument[]> {
     return await Program.find({ sessionId }).sort({ order: 1 });
   }
 
@@ -155,17 +103,20 @@ export class ProgramService {
    * 批量创建节目
    */
   async createMultiplePrograms(
-    sessionId: string,
     programsData: Array<{
+      sessionId: mongoose.Types.ObjectId;
       name: string;
       description?: string;
       performer?: string;
       imageUrl?: string;
+      order?: number;
     }>
   ): Promise<ProgramDocument[]> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      throw new Error('无效的会话ID');
+    if (programsData.length === 0) {
+      return [];
     }
+
+    const sessionId = programsData[0]!.sessionId;
 
     // 检查会话是否存在
     const session = await VotingSession.findById(sessionId);
@@ -181,12 +132,12 @@ export class ProgramService {
     let currentOrder = maxOrder ? maxOrder.order + 1 : 1;
 
     const programs = programsData.map(data => ({
-      sessionId,
+      sessionId: data.sessionId,
       name: data.name,
       description: data.description,
       performer: data.performer,
       imageUrl: data.imageUrl,
-      order: currentOrder++
+      order: data.order !== undefined ? data.order : currentOrder++
     }));
 
     const mongoSession = await mongoose.startSession();
@@ -205,7 +156,7 @@ export class ProgramService {
 
         // 在Redis中初始化投票计数
         for (const program of createdPrograms) {
-          await this.redisService.setVoteCount(sessionId, program._id.toString(), 0);
+          await this.redisService.setVoteCount(sessionId.toString(), program._id.toString(), 0);
         }
 
         return createdPrograms;
@@ -218,16 +169,55 @@ export class ProgramService {
   }
 
   /**
+   * 删除节目
+   */
+  async deleteProgram(programId: mongoose.Types.ObjectId): Promise<boolean> {
+    try {
+      const program = await Program.findById(programId);
+      if (!program) {
+        return false;
+      }
+
+      const mongoSession = await mongoose.startSession();
+      
+      try {
+        await mongoSession.withTransaction(async () => {
+          // 删除节目
+          await Program.findByIdAndDelete(programId, { session: mongoSession });
+          
+          // 从会话的programs数组中移除
+          await VotingSession.findByIdAndUpdate(
+            program.sessionId,
+            { $pull: { programs: programId } },
+            { session: mongoSession }
+          );
+
+          // 删除相关的投票记录
+          await VoteRecord.deleteMany({ 
+            programIds: programId 
+          }, { session: mongoSession });
+
+          // 清除Redis中的投票数据
+          await this.redisService.clearProgramVoteData(program.sessionId.toString(), programId.toString());
+        });
+
+        return true;
+      } finally {
+        await mongoSession.endSession();
+      }
+    } catch (error) {
+      console.error('删除节目失败:', error);
+      return false;
+    }
+  }
+
+  /**
    * 重新排序节目
    */
   async reorderPrograms(
-    sessionId: string,
+    sessionId: mongoose.Types.ObjectId,
     programOrders: Array<{ programId: string; order: number }>
   ): Promise<boolean> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return false;
-    }
-
     const session = await mongoose.startSession();
     
     try {
@@ -255,16 +245,12 @@ export class ProgramService {
   /**
    * 获取节目排名（包含投票数）
    */
-  async getProgramRankings(sessionId: string): Promise<ProgramRanking[]> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return [];
-    }
-
+  async getProgramRankings(sessionId: mongoose.Types.ObjectId): Promise<ProgramRanking[]> {
     const programs = await Program.find({ sessionId }).sort({ order: 1 });
     const programIds = programs.map(p => p._id.toString());
     
     // 从Redis获取投票数
-    const voteCounts = await this.redisService.getBatchVoteCounts(sessionId, programIds);
+    const voteCounts = await this.redisService.getBatchVoteCounts(sessionId.toString(), programIds);
     
     // 构建排名数据
     const rankings: ProgramRanking[] = programs.map(program => ({
@@ -298,53 +284,22 @@ export class ProgramService {
   async getProgramVoteStats(programId: string): Promise<{
     programId: string;
     voteCount: number;
-    rank: number;
+    rank?: number;
   } | null> {
     if (!mongoose.Types.ObjectId.isValid(programId)) {
       return null;
     }
 
     const program = await Program.findById(programId);
-    if (!program) return null;
-
-    const voteCount = await this.redisService.getVoteCount(
-      program.sessionId.toString(), 
-      programId
-    );
-    
-    const rank = await this.redisService.getProgramRank(
-      program.sessionId.toString(), 
-      programId
-    );
-
-    return {
-      programId,
-      voteCount,
-      rank
-    };
-  }
-
-  /**
-   * 搜索节目
-   */
-  async searchPrograms(
-    sessionId: string,
-    query: string,
-    limit: number = 10
-  ): Promise<ProgramDocument[]> {
-    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
-      return [];
+    if (!program) {
+      return null;
     }
 
-    return await Program.find({
-      sessionId,
-      $or: [
-        { name: { $regex: query, $options: 'i' } },
-        { description: { $regex: query, $options: 'i' } },
-        { performer: { $regex: query, $options: 'i' } }
-      ]
-    })
-    .sort({ order: 1 })
-    .limit(limit);
+    const voteCount = await this.redisService.getVoteCount(program.sessionId.toString(), programId);
+    
+    return {
+      programId,
+      voteCount
+    };
   }
 }
