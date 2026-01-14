@@ -252,6 +252,12 @@ export class RedisService {
     if (keys.length > 0) {
       await this.client.del(keys);
     }
+
+    const userVotePattern = `user:*:session:${sessionId}`;
+    const userVoteKeys = await this.client.keys(userVotePattern);
+    if (userVoteKeys.length > 0) {
+      await this.client.del(userVoteKeys);
+    }
   }
 
   /**

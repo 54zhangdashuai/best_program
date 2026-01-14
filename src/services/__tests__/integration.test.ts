@@ -130,18 +130,18 @@ describe('核心逻辑验证测试', () => {
     test('投票数据完整性验证', () => {
       const validateVoteData = (data: any): { isValid: boolean; error?: string } => {
         if (!data.sessionId) return { isValid: false, error: '缺少会话ID' };
-        if (!data.programIds || data.programIds.length === 0) {
-          return { isValid: false, error: '请至少选择一个节目' };
+        if (!data.programIds || data.programIds.length !== 2) {
+          return { isValid: false, error: '本次必须选择两个节目' };
         }
         if (!data.userId) return { isValid: false, error: '缺少用户ID' };
         return { isValid: true };
       };
 
       expect(validateVoteData({})).toEqual({ isValid: false, error: '缺少会话ID' });
-      expect(validateVoteData({ sessionId: 'test' })).toEqual({ isValid: false, error: '请至少选择一个节目' });
+      expect(validateVoteData({ sessionId: 'test' })).toEqual({ isValid: false, error: '本次必须选择两个节目' });
       expect(validateVoteData({ 
         sessionId: 'test', 
-        programIds: ['prog1'], 
+        programIds: ['prog1', 'prog2'], 
         userId: 'user1' 
       })).toEqual({ isValid: true });
     });

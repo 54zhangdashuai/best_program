@@ -20,6 +20,7 @@ export class SessionService {
     description?: string;
     maxSelectionsPerUser?: number;
     allowRevoting?: boolean;
+    isActive?: boolean;
     startTime?: Date;
     endTime?: Date;
   }): Promise<VotingSessionDocument> {
@@ -27,9 +28,9 @@ export class SessionService {
       name: sessionData.name,
       description: sessionData.description,
       config: {
-        maxSelectionsPerUser: sessionData.maxSelectionsPerUser || 2,
-        allowRevoting: sessionData.allowRevoting || false,
-        isActive: true,
+        maxSelectionsPerUser: sessionData.maxSelectionsPerUser ?? 2,
+        allowRevoting: sessionData.allowRevoting ?? false,
+        isActive: sessionData.isActive ?? true,
         startTime: sessionData.startTime,
         endTime: sessionData.endTime
       },

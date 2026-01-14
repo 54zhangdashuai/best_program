@@ -54,14 +54,12 @@ export class VotingService {
       return { isValid: false, error: '投票已结束' };
     }
 
-    // 验证节目ID
     if (!programIds || programIds.length === 0) {
-      return { isValid: false, error: '请至少选择一个节目' };
+      return { isValid: false, error: `本次必须选择${session.config.maxSelectionsPerUser}个节目` };
     }
 
-    // 检查选择数量限制
-    if (programIds.length > session.config.maxSelectionsPerUser) {
-      return { isValid: false, error: `最多只能选择${session.config.maxSelectionsPerUser}个节目` };
+    if (programIds.length !== session.config.maxSelectionsPerUser) {
+      return { isValid: false, error: `本次必须选择${session.config.maxSelectionsPerUser}个节目` };
     }
 
     // 验证节目ID格式

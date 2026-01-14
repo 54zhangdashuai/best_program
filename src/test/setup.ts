@@ -1,8 +1,7 @@
-// Jest测试环境设置
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryReplSet;
 
 // 测试前设置
 beforeAll(async () => {
@@ -11,8 +10,9 @@ beforeAll(async () => {
     await mongoose.disconnect();
   }
 
-  // 启动内存MongoDB实例
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryReplSet.create({
+    replSet: { count: 1 }
+  });
   const mongoUri = mongoServer.getUri();
   
   // 连接到测试数据库

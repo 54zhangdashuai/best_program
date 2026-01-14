@@ -99,6 +99,41 @@ export class ProgramService {
     return await Program.find({ sessionId }).sort({ order: 1 });
   }
 
+  async ensureRandomPrograms(
+    sessionId: mongoose.Types.ObjectId,
+    count: number = 10
+  ): Promise<ProgramDocument[]> {
+    const existingPrograms = await this.getSessionPrograms(sessionId);
+    if (existingPrograms.length > 0) {
+      return existingPrograms;
+    }
+
+    const namePool = [
+      '开场舞',
+      '歌曲串烧',
+      '相声表演',
+      '小品时间',
+      '乐队演奏',
+      '舞蹈表演',
+      '魔术秀',
+      '创意视频',
+      '年度颁奖',
+      '互动游戏'
+    ];
+
+    const shuffledNames = [...namePool].sort(() => Math.random() - 0.5).slice(0, count);
+
+    const programsData = shuffledNames.map((name, index) => ({
+      sessionId,
+      name,
+      description: `${name}`,
+      performer: `节目组${index + 1}`,
+      order: index + 1
+    }));
+
+    return await this.createMultiplePrograms(programsData);
+  }
+
   /**
    * 批量创建节目
    */

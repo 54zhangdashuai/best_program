@@ -15,8 +15,7 @@ import {
   ProgramService, 
   VotingService, 
   RankingService, 
-  SocketService,
-  QRCodeService 
+  SocketService
 } from './services';
 import apiRoutes from './routes';
 
@@ -62,7 +61,6 @@ let programService: ProgramService | null = null;
 let votingService: VotingService | null = null;
 let rankingService: RankingService | null = null;
 let socketService: SocketService | null = null;
-let qrCodeService: QRCodeService | null = null;
 
 // 中间件：注入服务实例到请求对象
 const injectServices = (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -72,7 +70,6 @@ const injectServices = (req: express.Request, res: express.Response, next: expre
   req.app.set('votingService', votingService);
   req.app.set('rankingService', rankingService);
   req.app.set('socketService', socketService);
-  req.app.set('qrCodeService', qrCodeService);
   next();
 };
 
@@ -137,7 +134,6 @@ const startServer = async () => {
     votingService = new VotingService(redisService);
     rankingService = new RankingService(redisService, programService);
     socketService = new SocketService(io, redisService, rankingService, sessionService);
-    qrCodeService = new QRCodeService(redisService);
 
     console.log('所有服务已初始化');
 
@@ -187,6 +183,5 @@ export {
   programService,
   votingService,
   rankingService,
-  socketService,
-  qrCodeService
+  socketService
 };
