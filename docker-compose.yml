@@ -1,15 +1,10 @@
-version: '3.8'
-
 services:
   # MongoDB服务
   mongodb:
     image: mongo:7.0
     container_name: voting-mongodb
     restart: unless-stopped
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USERNAME:-admin}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-password123}
-      MONGO_INITDB_DATABASE: ${MONGO_DATABASE:-annual-meeting-voting}
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "27017:27017"
     volumes:
@@ -23,6 +18,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 40s
+
+  # 初始化Mongo副本集（一次性）
+  mongodb-init:
+    image: mongo:7.0
+    container_name: voting-mongodb-init
+    depends_on:
+      mongodb:
+        condition: service_started
+    networks:
+      - voting-network
+    restart: "on-failure:5"
+    command: >
+      bash -lc "
+      for i in $(seq 1 30); do
+        mongosh --host mongodb:27017 --quiet --eval \"db.runCommand({ ping: 1 }).ok\" >/dev/null 2>&1 && break;
+        sleep 1;
+      done;
+      mongosh --host mongodb:27017 --eval '
+        try {
+          const status = rs.status();
+          if (status.ok === 1) { print(\"rs already initiated\"); quit(0); }
+        } catch(e) {
+          rs.initiate({_id:\"rs0\", members:[{_id:0, host:\"mongodb:27017\"}]});
+        }
+      ' && sleep 3
+      "
 
   # Redis服务
   redis:
@@ -53,7 +74,7 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3000
-      MONGODB_URI: mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-password123}@mongodb:27017/${MONGO_DATABASE:-annual-meeting-voting}?authSource=admin
+      MONGODB_URI: mongodb://mongodb:27017/annual-meeting-voting?replicaSet=rs0
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
@@ -62,7 +83,7 @@ services:
       - "3000:3000"
     depends_on:
       mongodb:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     networks:
