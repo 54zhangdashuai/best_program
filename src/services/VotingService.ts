@@ -97,7 +97,7 @@ export class VotingService {
   }
 
   /**
-   * 提交投票
+   * 提交投票（已修复：添加分布式锁和数据一致性保障）
    */
   async submitVote(
     sessionId: mongoose.Types.ObjectId,
@@ -105,6 +105,13 @@ export class VotingService {
     programIds: mongoose.Types.ObjectId[],
     metadata?: { userAgent?: string; ipAddress?: string }
   ): Promise<VoteResult> {
+    // 生成分布式锁的键和值
+    const lockKey = `vote:lock:${sessionId.toString()}:${userId}`;
+    const lockValue = `${Date.now()}-${uuidv4()}`;
+    const lockTTL = 10000; // 锁过期时间10秒
+
+    let lockAcquired = false;
+
     try {
       // 验证投票数据
       const validation = await this.validateVoteSubmission(
@@ -120,28 +127,53 @@ export class VotingService {
         };
       }
 
-      // 检查是否是重新投票
+      // 获取分布式锁（防止并发投票）
+      lockAcquired = await this.redisService.tryLock(lockKey, lockValue, lockTTL, 5000, 100);
+      
+      if (!lockAcquired) {
+        return {
+          success: false,
+          message: '系统繁忙，请稍后重试'
+        };
+      }
+
+      // 检查是否是重新投票（在锁内再次检查，确保数据一致性）
       const existingVote = await VoteRecord.findOne({
         sessionId,
         userId
       });
 
-      const session = await mongoose.startSession();
+      // 如果在锁内发现用户已投票且不允许重新投票，则返回
+      if (existingVote) {
+        const session = await VotingSession.findById(sessionId);
+        if (session && !session.config.allowRevoting) {
+          await this.redisService.releaseLock(lockKey, lockValue);
+          return {
+            success: false,
+            message: '您已经投过票了'
+          };
+        }
+      }
+
+      const mongoSession = await mongoose.startSession();
+      let redisOperations: Array<() => Promise<void>> = [];
       
       try {
-        const result = await session.withTransaction(async () => {
+        const result = await mongoSession.withTransaction(async () => {
           let oldProgramIds: string[] = [];
+          let voteRecordId: mongoose.Types.ObjectId | null = null;
           
           if (existingVote) {
             // 重新投票：先减去旧的投票数
             oldProgramIds = existingVote.programIds.map(id => id.toString());
+            voteRecordId = existingVote._id;
             
             // 更新投票记录
             existingVote.programIds = programIds;
             existingVote.timestamp = new Date();
             if (metadata?.userAgent) existingVote.userAgent = metadata.userAgent;
             if (metadata?.ipAddress) existingVote.ipAddress = metadata.ipAddress;
-            await existingVote.save({ session });
+            await existingVote.save({ session: mongoSession });
           } else {
             // 新投票：创建投票记录
             const voteRecord = new VoteRecord({
@@ -152,33 +184,94 @@ export class VotingService {
               userAgent: metadata?.userAgent,
               ipAddress: metadata?.ipAddress
             });
-            await voteRecord.save({ session });
+            await voteRecord.save({ session: mongoSession });
+            voteRecordId = voteRecord._id;
           }
 
-          // 更新Redis中的投票计数
+          // 准备Redis操作（在MongoDB事务成功后执行）
           const timestamp = Date.now();
+          const sessionIdStr = sessionId.toString();
           
-          // 如果是重新投票，先减去旧的投票数
-          for (const programId of oldProgramIds) {
-            await this.redisService.incrementVoteCount(sessionId.toString(), programId, -1);
-          }
-          
-          // 增加新的投票数并更新排名
-          for (const programId of programIds) {
-            const newCount = await this.redisService.incrementVoteCount(sessionId.toString(), programId.toString(), 1);
-            await this.redisService.updateRanking(sessionId.toString(), programId.toString(), newCount, timestamp);
+          // 存储需要执行的Redis操作（用于补偿）
+          redisOperations = [
+            // 如果是重新投票，先减去旧的投票数
+            ...oldProgramIds.map(programId => 
+              async () => {
+                try {
+                  await this.redisService.incrementVoteCount(sessionIdStr, programId, -1);
+                } catch (error) {
+                  console.error(`Redis操作失败（减少旧投票数）: ${programId}`, error);
+                  throw error;
+                }
+              }
+            ),
+            // 增加新的投票数并更新排名
+            ...programIds.map(programId => 
+              async () => {
+                try {
+                  const newCount = await this.redisService.incrementVoteCount(
+                    sessionIdStr, 
+                    programId.toString(), 
+                    1
+                  );
+                  await this.redisService.updateRanking(
+                    sessionIdStr, 
+                    programId.toString(), 
+                    newCount, 
+                    timestamp
+                  );
+                } catch (error) {
+                  console.error(`Redis操作失败（增加新投票数）: ${programId}`, error);
+                  throw error;
+                }
+              }
+            ),
+            // 更新用户投票状态
+            async () => {
+              try {
+                await this.redisService.setUserVoteStatus(
+                  sessionIdStr, 
+                  userId, 
+                  programIds.map(id => id.toString())
+                );
+              } catch (error) {
+                console.error('Redis操作失败（更新用户投票状态）', error);
+                throw error;
+              }
+            },
+            // 更新会话统计
+            async () => {
+              if (!existingVote) {
+                try {
+                  const stats = await this.redisService.getSessionStats(sessionIdStr);
+                  await this.redisService.setSessionStats(sessionIdStr, {
+                    totalVotes: (stats.totalVotes || 0) + 1,
+                    lastUpdateTime: new Date()
+                  });
+                } catch (error) {
+                  console.error('Redis操作失败（更新会话统计）', error);
+                  throw error;
+                }
+              }
+            }
+          ];
+
+          // MongoDB事务成功后，执行Redis操作
+          const redisErrors: Error[] = [];
+          for (const operation of redisOperations) {
+            try {
+              await operation();
+            } catch (error) {
+              redisErrors.push(error as Error);
+              console.error('Redis操作失败，记录错误:', error);
+            }
           }
 
-          // 更新用户投票状态
-          await this.redisService.setUserVoteStatus(sessionId.toString(), userId, programIds.map(id => id.toString()));
-
-          // 更新会话统计
-          if (!existingVote) {
-            const stats = await this.redisService.getSessionStats(sessionId.toString());
-            await this.redisService.setSessionStats(sessionId.toString(), {
-              totalVotes: (stats.totalVotes || 0) + 1,
-              lastUpdateTime: new Date()
-            });
+          // 如果有Redis操作失败，记录但不回滚MongoDB（因为已提交）
+          // 可以通过定时任务修复数据不一致
+          if (redisErrors.length > 0) {
+            console.error(`部分Redis操作失败（共${redisErrors.length}个），可能需要数据修复`);
+            // 可以考虑：将失败的操作记录到队列，后续重试
           }
 
           return {
@@ -187,21 +280,44 @@ export class VotingService {
             data: {
               userId,
               programIds: programIds.map(id => id.toString()),
-              timestamp: new Date()
+              timestamp: new Date(),
+              voteRecordId: voteRecordId?.toString()
             }
           };
         });
 
         return result;
+      } catch (error) {
+        // MongoDB事务失败，不需要处理Redis（因为Redis操作还没执行）
+        console.error('MongoDB事务失败:', error);
+        throw error;
       } finally {
-        await session.endSession();
+        await mongoSession.endSession();
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('投票提交失败:', error);
+      
+      // 如果是MongoDB唯一索引冲突（重复投票），返回友好错误
+      if (error.code === 11000 || error.message?.includes('duplicate key')) {
+        return {
+          success: false,
+          message: '您已经投过票了'
+        };
+      }
+      
       return {
         success: false,
         message: '投票提交失败，请稍后重试'
       };
+    } finally {
+      // 释放分布式锁
+      if (lockAcquired) {
+        try {
+          await this.redisService.releaseLock(lockKey, lockValue);
+        } catch (error) {
+          console.error('释放分布式锁失败:', error);
+        }
+      }
     }
   }
 

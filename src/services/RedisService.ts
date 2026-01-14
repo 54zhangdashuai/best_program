@@ -304,4 +304,88 @@ export class RedisService {
     const rankingKey = `session:${sessionId}:rankings`;
     await this.client.zRem(rankingKey, programId);
   }
+
+  // ==========================================
+  // 分布式锁相关方法（用于防止并发竞争）
+  // ==========================================
+
+  /**
+   * 获取分布式锁
+   * @param lockKey 锁的键名
+   * @param lockValue 锁的值（用于释放锁时验证）
+   * @param ttl 锁的过期时间（毫秒），默认10秒
+   * @returns 是否成功获取锁
+   */
+  async acquireLock(lockKey: string, lockValue: string, ttl: number = 10000): Promise<boolean> {
+    await this.ensureConnected();
+    try {
+      // 使用SET命令的NX和EX选项实现分布式锁
+      // NX: 只在键不存在时设置
+      // EX: 设置过期时间（秒）
+      const result = await this.client.set(lockKey, lockValue, {
+        NX: true,
+        EX: Math.ceil(ttl / 1000)
+      });
+      return result === 'OK';
+    } catch (error) {
+      console.error('获取分布式锁失败:', error);
+      return false;
+    }
+  }
+
+  /**
+   * 释放分布式锁
+   * @param lockKey 锁的键名
+   * @param lockValue 锁的值（用于验证是否是自己持有的锁）
+   * @returns 是否成功释放锁
+   */
+  async releaseLock(lockKey: string, lockValue: string): Promise<boolean> {
+    await this.ensureConnected();
+    try {
+      // 使用Lua脚本确保原子性：只有锁的值匹配时才删除
+      const luaScript = `
+        if redis.call("get", KEYS[1]) == ARGV[1] then
+          return redis.call("del", KEYS[1])
+        else
+          return 0
+        end
+      `;
+      const result = await this.client.eval(luaScript, {
+        keys: [lockKey],
+        arguments: [lockValue]
+      }) as number;
+      return result === 1;
+    } catch (error) {
+      console.error('释放分布式锁失败:', error);
+      return false;
+    }
+  }
+
+  /**
+   * 尝试获取锁（带超时）
+   * @param lockKey 锁的键名
+   * @param lockValue 锁的值
+   * @param ttl 锁的过期时间（毫秒）
+   * @param timeout 获取锁的超时时间（毫秒），默认5秒
+   * @param retryInterval 重试间隔（毫秒），默认100ms
+   * @returns 是否成功获取锁
+   */
+  async tryLock(
+    lockKey: string,
+    lockValue: string,
+    ttl: number = 10000,
+    timeout: number = 5000,
+    retryInterval: number = 100
+  ): Promise<boolean> {
+    const startTime = Date.now();
+    
+    while (Date.now() - startTime < timeout) {
+      if (await this.acquireLock(lockKey, lockValue, ttl)) {
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, retryInterval));
+    }
+    
+    return false;
+  }
 }

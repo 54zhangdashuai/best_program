@@ -1,0 +1,46 @@
+# 依赖
+node_modules
+npm-debug.log
+yarn-error.log
+
+# 构建输出
+dist
+build
+
+# 环境变量
+.env
+.env.local
+.env.*.local
+
+# 测试
+coverage
+.nyc_output
+*.test.ts
+*.spec.ts
+
+# 开发工具
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# Git
+.git
+.gitignore
+
+# 文档
+*.md
+docs
+架构分析与风险评估报告.md
+修复方案与云端部署指南.md
+
+# 脚本
+scripts
+*.bat
+*.sh
+
+# 其他
+.DS_Store
+Thumbs.db
+
