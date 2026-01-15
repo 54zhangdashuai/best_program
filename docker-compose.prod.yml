@@ -53,6 +53,8 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
       CORS_ORIGIN: ${CORS_ORIGIN}
       JWT_SECRET: ${JWT_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-54zds}
+      ADMIN_AUTH_SECRET: ${ADMIN_AUTH_SECRET}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${PORT:-3000}:3000"

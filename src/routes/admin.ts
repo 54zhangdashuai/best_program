@@ -208,7 +208,12 @@ router.post(
 
     const token = createAuthToken();
     const maxAge = tokenTtlSeconds;
-    const secure = (process.env.NODE_ENV || '').toLowerCase() === 'production' ? '; Secure' : '';
+    // Fix: Only use Secure cookie if BASE_URL implies HTTPS, or if explicitly configured
+    // This allows production deployment on HTTP (e.g. direct IP access) to work
+    const baseUrl = (process.env.BASE_URL || '').trim();
+    const isHttps = baseUrl.startsWith('https');
+    const secure = isHttps ? '; Secure' : '';
+    
     res.setHeader(
       'Set-Cookie',
       `${adminCookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`
@@ -218,7 +223,9 @@ router.post(
 );
 
 router.post('/auth/logout', (req: Request, res: Response) => {
-  const secure = (process.env.NODE_ENV || '').toLowerCase() === 'production' ? '; Secure' : '';
+  const baseUrl = (process.env.BASE_URL || '').trim();
+  const isHttps = baseUrl.startsWith('https');
+  const secure = isHttps ? '; Secure' : '';
   res.setHeader('Set-Cookie', `${adminCookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
   res.json({ success: true, timestamp: new Date() });
 });
