@@ -15,9 +15,25 @@ export class RedisService {
 
   // 连接状态检查
   async ensureConnected(): Promise<void> {
-    if (!this.isConnected) {
-      await this.client.connect();
+    // 使用 node-redis v4 的 isOpen 属性检查连接状态
+    if (this.client.isOpen) {
       this.isConnected = true;
+      return;
+    }
+    
+    // 如果没有连接，尝试连接
+    if (!this.isConnected) {
+      try {
+        await this.client.connect();
+        this.isConnected = true;
+      } catch (error: any) {
+        // 如果错误是"Socket already opened"，说明已经连接或正在连接，可以忽略
+        if (error.message === 'Socket already opened' || (error.message && error.message.includes('Socket already opened'))) {
+          this.isConnected = true;
+          return;
+        }
+        throw error;
+      }
     }
   }
 

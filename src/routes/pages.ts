@@ -324,23 +324,33 @@ router.get('/vote/:sessionId', (req: Request, res: Response) => {
       if (finished) return;
       const checked = Array.from(document.querySelectorAll('input[type=checkbox]:checked')).map(x => x.value);
       if (checked.length !== 2) { msgEl.textContent = '必须选择两个节目'; return; }
+      
       submitBtn.disabled = true;
       msgEl.textContent = '提交中...';
-      const r = await fetch('/api/v1/voting/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, programIds: checked })
-      });
-      const j = await r.json();
-      if (j.success) {
-        finished = true;
-        programsEl.innerHTML = '';
-        submitBtn.style.display = 'none';
-        msgEl.textContent = '投票成功，感谢参与！';
-      } else {
-        msgEl.textContent = j.message || (j.error && j.error.message) || '提交失败';
+      
+      try {
+        const r = await fetch('/api/v1/voting/submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, programIds: checked })
+        });
+        
+        const j = await r.json();
+        
+        if (j.success) {
+          finished = true;
+          programsEl.innerHTML = '';
+          submitBtn.style.display = 'none';
+          msgEl.textContent = '投票成功，感谢参与！';
+        } else {
+          msgEl.textContent = j.message || (j.error && j.error.message) || '提交失败';
+          submitBtn.disabled = false;
+        }
+      } catch (e) {
+        console.error('Submission error:', e);
+        msgEl.textContent = '网络请求失败，请稍后重试';
+        submitBtn.disabled = false;
       }
-      submitBtn.disabled = false;
     }
 
     submitBtn.addEventListener('click', submitVote);

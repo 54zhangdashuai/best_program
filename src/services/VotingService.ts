@@ -153,144 +153,120 @@ export class VotingService {
         }
       }
 
-      const mongoSession = await mongoose.startSession();
-      let redisOperations: Array<() => Promise<void>> = [];
-      
+      // 移除MongoDB事务依赖，支持单节点部署
       try {
-        const result = await mongoSession.withTransaction(async () => {
-          let oldProgramIds: string[] = [];
-          let voteRecordId: mongoose.Types.ObjectId | null = null;
+        let oldProgramIds: string[] = [];
+        let voteRecordId: mongoose.Types.ObjectId | null = null;
+        
+        if (existingVote) {
+          // 重新投票：先减去旧的投票数
+          oldProgramIds = existingVote.programIds.map(id => id.toString());
+          voteRecordId = existingVote._id;
           
-          if (existingVote) {
-            // 重新投票：先减去旧的投票数
-            oldProgramIds = existingVote.programIds.map(id => id.toString());
-            voteRecordId = existingVote._id;
-            
-            // 更新投票记录
-            existingVote.programIds = programIds;
-            existingVote.timestamp = new Date();
-            if (metadata?.userAgent) existingVote.userAgent = metadata.userAgent;
-            if (metadata?.ipAddress) existingVote.ipAddress = metadata.ipAddress;
-            await existingVote.save({ session: mongoSession });
-          } else {
-            // 新投票：创建投票记录
-            const voteRecord = new VoteRecord({
-              sessionId,
-              userId,
-              programIds,
-              timestamp: new Date(),
-              userAgent: metadata?.userAgent,
-              ipAddress: metadata?.ipAddress
-            });
-            await voteRecord.save({ session: mongoSession });
-            voteRecordId = voteRecord._id;
-          }
+          // 更新投票记录
+          existingVote.programIds = programIds;
+          existingVote.timestamp = new Date();
+          if (metadata?.userAgent) existingVote.userAgent = metadata.userAgent;
+          if (metadata?.ipAddress) existingVote.ipAddress = metadata.ipAddress;
+          await existingVote.save();
+        } else {
+          // 新投票：创建投票记录
+          const voteRecord = new VoteRecord({
+            sessionId,
+            userId,
+            programIds,
+            timestamp: new Date(),
+            userAgent: metadata?.userAgent,
+            ipAddress: metadata?.ipAddress
+          });
+          await voteRecord.save();
+          voteRecordId = voteRecord._id;
+        }
 
-          // 准备Redis操作（在MongoDB事务成功后执行）
-          const timestamp = Date.now();
-          const sessionIdStr = sessionId.toString();
-          
-          // 存储需要执行的Redis操作（用于补偿）
-          redisOperations = [
-            // 如果是重新投票，先减去旧的投票数
-            ...oldProgramIds.map(programId => 
-              async () => {
-                try {
-                  await this.redisService.incrementVoteCount(sessionIdStr, programId, -1);
-                } catch (error) {
-                  console.error(`Redis操作失败（减少旧投票数）: ${programId}`, error);
-                  throw error;
-                }
-              }
-            ),
-            // 增加新的投票数并更新排名
-            ...programIds.map(programId => 
-              async () => {
-                try {
-                  const newCount = await this.redisService.incrementVoteCount(
-                    sessionIdStr, 
-                    programId.toString(), 
-                    1
-                  );
-                  await this.redisService.updateRanking(
-                    sessionIdStr, 
-                    programId.toString(), 
-                    newCount, 
-                    timestamp
-                  );
-                } catch (error) {
-                  console.error(`Redis操作失败（增加新投票数）: ${programId}`, error);
-                  throw error;
-                }
-              }
-            ),
-            // 更新用户投票状态
+        // 准备Redis操作
+        const timestamp = Date.now();
+        const sessionIdStr = sessionId.toString();
+        
+        const redisOperations = [
+          // 如果是重新投票，先减去旧的投票数
+          ...oldProgramIds.map(programId => 
             async () => {
               try {
-                await this.redisService.setUserVoteStatus(
+                await this.redisService.incrementVoteCount(sessionIdStr, programId, -1);
+              } catch (error) {
+                console.error(`Redis操作失败（减少旧投票数）: ${programId}`, error);
+                // Redis错误不应中断流程，因为MongoDB已提交
+              }
+            }
+          ),
+          // 增加新的投票数并更新排名
+          ...programIds.map(programId => 
+            async () => {
+              try {
+                const newCount = await this.redisService.incrementVoteCount(
                   sessionIdStr, 
-                  userId, 
-                  programIds.map(id => id.toString())
+                  programId.toString(), 
+                  1
+                );
+                await this.redisService.updateRanking(
+                  sessionIdStr, 
+                  programId.toString(), 
+                  newCount, 
+                  timestamp
                 );
               } catch (error) {
-                console.error('Redis操作失败（更新用户投票状态）', error);
-                throw error;
-              }
-            },
-            // 更新会话统计
-            async () => {
-              if (!existingVote) {
-                try {
-                  const stats = await this.redisService.getSessionStats(sessionIdStr);
-                  await this.redisService.setSessionStats(sessionIdStr, {
-                    totalVotes: (stats.totalVotes || 0) + 1,
-                    lastUpdateTime: new Date()
-                  });
-                } catch (error) {
-                  console.error('Redis操作失败（更新会话统计）', error);
-                  throw error;
-                }
+                console.error(`Redis操作失败（增加新投票数）: ${programId}`, error);
               }
             }
-          ];
-
-          // MongoDB事务成功后，执行Redis操作
-          const redisErrors: Error[] = [];
-          for (const operation of redisOperations) {
+          ),
+          // 更新用户投票状态
+          async () => {
             try {
-              await operation();
+              await this.redisService.setUserVoteStatus(
+                sessionIdStr, 
+                userId, 
+                programIds.map(id => id.toString())
+              );
             } catch (error) {
-              redisErrors.push(error as Error);
-              console.error('Redis操作失败，记录错误:', error);
+              console.error('Redis操作失败（更新用户投票状态）', error);
+            }
+          },
+          // 更新会话统计
+          async () => {
+            if (!existingVote) {
+              try {
+                const stats = await this.redisService.getSessionStats(sessionIdStr);
+                await this.redisService.setSessionStats(sessionIdStr, {
+                  totalVotes: (stats.totalVotes || 0) + 1,
+                  lastUpdateTime: new Date()
+                });
+              } catch (error) {
+                console.error('Redis操作失败（更新会话统计）', error);
+              }
             }
           }
+        ];
 
-          // 如果有Redis操作失败，记录但不回滚MongoDB（因为已提交）
-          // 可以通过定时任务修复数据不一致
-          if (redisErrors.length > 0) {
-            console.error(`部分Redis操作失败（共${redisErrors.length}个），可能需要数据修复`);
-            // 可以考虑：将失败的操作记录到队列，后续重试
+        // 执行Redis操作
+        // 注意：这里没有回滚机制。如果Redis失败，需要依赖定期同步任务或手动修复
+        // 但由于使用了分布式锁，数据一致性风险较低
+        for (const operation of redisOperations) {
+          await operation();
+        }
+
+        return {
+          success: true,
+          message: existingVote ? '投票已更新' : '投票提交成功',
+          data: {
+            userId,
+            programIds: programIds.map(id => id.toString()),
+            timestamp: new Date(),
+            voteRecordId: voteRecordId?.toString()
           }
-
-          return {
-            success: true,
-            message: existingVote ? '投票已更新' : '投票提交成功',
-            data: {
-              userId,
-              programIds: programIds.map(id => id.toString()),
-              timestamp: new Date(),
-              voteRecordId: voteRecordId?.toString()
-            }
-          };
-        });
-
-        return result;
+        };
       } catch (error) {
-        // MongoDB事务失败，不需要处理Redis（因为Redis操作还没执行）
-        console.error('MongoDB事务失败:', error);
+        console.error('数据库操作失败:', error);
         throw error;
-      } finally {
-        await mongoSession.endSession();
       }
     } catch (error: any) {
       console.error('投票提交失败:', error);
@@ -375,40 +351,50 @@ export class VotingService {
         };
       }
 
-      const mongoSession = await mongoose.startSession();
-      
+      // 移除MongoDB事务依赖，支持单节点部署
       try {
-        await mongoSession.withTransaction(async () => {
-          // 删除投票记录
-          await VoteRecord.findByIdAndDelete(voteRecord._id, { session: mongoSession });
+        // 删除投票记录
+        await VoteRecord.findByIdAndDelete(voteRecord._id);
 
-          // 减少Redis中的投票计数
-          for (const programId of voteRecord.programIds) {
+        // 减少Redis中的投票计数
+        for (const programId of voteRecord.programIds) {
+          try {
             const newCount = await this.redisService.incrementVoteCount(
               sessionId.toString(), 
               programId.toString(), 
               -1
             );
             await this.redisService.updateRanking(sessionId.toString(), programId.toString(), newCount);
+          } catch (error) {
+            console.error(`Redis操作失败（减少投票计数）: ${programId}`, error);
           }
+        }
 
-          // 清除用户投票状态
+        // 清除用户投票状态
+        try {
           await this.redisService.clearUserVoteData(sessionId.toString(), userId);
+        } catch (error) {
+          console.error('Redis操作失败（清除用户投票状态）', error);
+        }
 
-          // 更新会话统计
+        // 更新会话统计
+        try {
           const stats = await this.redisService.getSessionStats(sessionId.toString());
           await this.redisService.setSessionStats(sessionId.toString(), {
             totalVotes: Math.max((stats.totalVotes || 1) - 1, 0),
             lastUpdateTime: new Date()
           });
-        });
+        } catch (error) {
+          console.error('Redis操作失败（更新会话统计）', error);
+        }
 
         return {
           success: true,
           message: '投票已撤销'
         };
-      } finally {
-        await mongoSession.endSession();
+      } catch (error) {
+        console.error('数据库操作失败:', error);
+        throw error;
       }
     } catch (error) {
       console.error('撤销投票失败:', error);
@@ -447,17 +433,15 @@ export class VotingService {
    * 重置会话投票数据
    */
   async resetSessionVotes(sessionId: mongoose.Types.ObjectId): Promise<void> {
-    const mongoSession = await mongoose.startSession();
-    
+    // 移除MongoDB事务依赖，支持单节点部署
     try {
-      await mongoSession.withTransaction(async () => {
-        // 删除所有投票记录
-        await VoteRecord.deleteMany({ sessionId }, { session: mongoSession });
-        
-        // 清除Redis缓存将在RedisService中处理
-      });
-    } finally {
-      await mongoSession.endSession();
+      // 删除所有投票记录
+      await VoteRecord.deleteMany({ sessionId });
+      
+      // 清除Redis缓存将在RedisService中处理
+    } catch (error) {
+      console.error('重置会话投票数据失败:', error);
+      throw error;
     }
   }
 }

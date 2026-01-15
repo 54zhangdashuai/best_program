@@ -8,14 +8,19 @@ WORKDIR /app
 COPY package*.json ./
 COPY tsconfig.json ./
 
-# 安装依赖
-RUN npm ci --only=production && npm cache clean --force
+# --- 修改点 1：安装所有依赖（包括 TypeScript），而不是只安装生产依赖 ---
+# 原代码：RUN npm ci --only=production && npm cache clean --force
+RUN npm ci
 
 # 复制源代码
 COPY src ./src
 
 # 构建TypeScript项目
 RUN npm run build
+
+# --- 修改点 2：构建完成后，剔除开发依赖，只保留生产依赖 ---
+# 这一步是为了确保复制到生产环境的 node_modules 只有运行时需要的包
+RUN npm prune --production
 
 # 生产环境镜像
 FROM node:18-alpine
@@ -44,4 +49,3 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
 
 # 启动应用
 CMD ["node", "dist/server.js"]
-

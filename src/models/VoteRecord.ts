@@ -45,17 +45,7 @@ const VoteRecordSchema = new Schema({
   },
   ipAddress: {
     type: String,
-    trim: true,
-    validate: {
-      validator: function(v: string) {
-        if (!v) return true; // 允许空值
-        // 简单的IP地址验证（IPv4和IPv6）
-        const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
-        const ipv6Regex = /^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$/;
-        return ipv4Regex.test(v) || ipv6Regex.test(v);
-      },
-      message: 'IP地址格式不正确'
-    }
+    trim: true
   }
 }, {
   timestamps: false, // 使用自定义的timestamp字段
